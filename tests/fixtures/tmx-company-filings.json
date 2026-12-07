@@ -1,0 +1,70 @@
+{
+ "data": {
+  "filings": [
+   {
+    "size": null,
+    "filingDate": "2026-12-07",
+    "description": "News releases",
+    "name": "News release",
+    "urlToPdf": "https://app.quotemedia.com/data/downloadFiling?webmasterId=101020&ref=5a1c00000000000000000007&type=PDFC&symbol=ZQX%3ACA&companyName=Zeta+Quarry+Exploration+Ltd.&formType=000-000-000000-000000&formDescription=News+release&dateFiled=2026-12-07",
+    "__typename": "CompanyFiling"
+   },
+   {
+    "size": null,
+    "filingDate": "2026-12-02",
+    "description": "News releases",
+    "name": "News release",
+    "urlToPdf": "https://app.quotemedia.com/data/downloadFiling?webmasterId=101020&ref=5a1c00000000000000000006&type=PDFC&symbol=ZQX%3ACA&companyName=Zeta+Quarry+Exploration+Ltd.&formType=000-000-000000-000000&formDescription=News+release&dateFiled=2026-12-02",
+    "__typename": "CompanyFiling"
+   },
+   {
+    "size": null,
+    "filingDate": "2026-11-24",
+    "description": "Securities acquisition filings (early warning)",
+    "name": "Other",
+    "urlToPdf": "https://app.quotemedia.com/data/downloadFiling?webmasterId=101020&ref=5a1c00000000000000000005&type=PDFC&symbol=ZQX%3ACA&companyName=Zeta+Quarry+Exploration+Ltd.&formType=000-000-000000-000000&formDescription=Other&dateFiled=2026-11-24",
+    "__typename": "CompanyFiling"
+   },
+   {
+    "size": null,
+    "filingDate": "2026-11-20",
+    "description": "News releases",
+    "name": "News release",
+    "urlToPdf": null,
+    "__typename": "CompanyFiling"
+   },
+   {
+    "size": null,
+    "filingDate": "2026-11-24",
+    "description": "Material change report",
+    "name": "Material change report",
+    "urlToPdf": "https://app.quotemedia.com/data/downloadFiling?webmasterId=101020&ref=5a1c00000000000000000004&type=PDFC&symbol=ZQX%3ACA&companyName=Zeta+Quarry+Exploration+Ltd.&formType=000-000-000000-000000&formDescription=Material+change+report&dateFiled=2026-11-24",
+    "__typename": "CompanyFiling"
+   },
+   {
+    "size": null,
+    "filingDate": "2026-11-13",
+    "description": "Interim Certificates (NI 52-109)",
+    "name": "52-109FV2 - Certification of interim filings - CFO (E)",
+    "urlToPdf": "https://app.quotemedia.com/data/downloadFiling?webmasterId=101020&ref=5a1c00000000000000000003&type=PDFC&symbol=ZQX%3ACA&companyName=Zeta+Quarry+Exploration+Ltd.&formType=000-000-000000-000000&formDescription=52-109FV2+-+Certification+of+interim+filings+-+CFO+(E)&dateFiled=2026-11-13",
+    "__typename": "CompanyFiling"
+   },
+   {
+    "size": null,
+    "filingDate": "2026-11-13",
+    "description": "Interim financial statements/report",
+    "name": "Interim financial statements/report",
+    "urlToPdf": "https://app.quotemedia.com/data/downloadFiling?webmasterId=101020&ref=5a1c00000000000000000002&type=PDFC&symbol=ZQX%3ACA&companyName=Zeta+Quarry+Exploration+Ltd.&formType=000-000-000000-000000&formDescription=Interim+financial+statements/report&dateFiled=2026-11-13",
+    "__typename": "CompanyFiling"
+   },
+   {
+    "size": null,
+    "filingDate": "2026-11-13",
+    "description": "Interim MD&A",
+    "name": "MD&A",
+    "urlToPdf": "https://app.quotemedia.com/data/downloadFiling?webmasterId=101020&ref=5a1c00000000000000000001&type=PDFC&symbol=ZQX%3ACA&companyName=Zeta+Quarry+Exploration+Ltd.&formType=000-000-000000-000000&formDescription=MD&A&dateFiled=2026-11-13",
+    "__typename": "CompanyFiling"
+   }
+  ]
+ }
+}

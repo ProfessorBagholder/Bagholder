@@ -1,11 +1,12 @@
 //! The disclosures pipeline: a listing's regulatory filings, normalized to a
 //! single shape, merged newest first.
 //!
-//! Filings belong to a filer, an issuer as a regulator numbers it (an SEC CIK, a
-//! SEDAR+ profile). A listing reaches its own regulator's filer by that source's
-//! own key: a US listing its CIK in the SEC's ticker-and-exchange list, a
-//! Canadian listing the one SEDAR+ profile whose legal name is the issuer name its
-//! exchange gives. A Canadian and a US listing are one company only where the
+//! Filings belong to a filer, an issuer as a regulator numbers it (an SEC CIK), or
+//! the listing TMX lists a Canadian issuer's SEDAR+ filings under. A listing
+//! reaches its own regulator's filer by that source's own key: a US listing its
+//! CIK in the SEC's ticker-and-exchange list, a Canadian listing its TMX form
+//! (`tmx_filings`: SEDAR+ answers an automated reader with a challenge, and TMX's
+//! list is the same documents). A Canadian and a US listing are one company only where the
 //! TSX's interlisted list pairs them; then each shows both filers' documents. No
 //! name comparison joins anything (plan `market-data-keyed-by-listing`, Approach, 2).
 //!
@@ -13,6 +14,7 @@
 //! the US); a category is the kind of disclosure, the same across sources. A
 //! document is `FiledDocument`, its id prefixed with the source ("sedar:",
 //! "sec:") so a stored row routes back to the provider that can download it.
+//! SEDAR+'s are listed and served through TMX and QuoteMedia ("sedar:qm:").
 
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -21,9 +23,10 @@ use std::sync::OnceLock;
 use bagholder_core::ListingKey;
 use crate::stored::feeds::{FiledDocument, Filer, Regulator};
 
-/// How long a listing's filers stand before they are settled again, and the SEC's
-/// list is read again: the SEC's list and SEDAR+'s answer change when an issuer
-/// lists, renames or delists.
+/// How long a listing's SEC filer stands before it is settled again, and the SEC's
+/// list is read again: the list changes when an issuer lists, renames or delists.
+/// A Canadian listing's filer is its TMX form, which asks no one: it is settled on
+/// every read.
 pub const FILERS_RECHECK_HOURS: f64 = 24.0;
 
 /// How often the filings are swept: a filer's documents, a listing's filer and the
@@ -98,7 +101,7 @@ fn sort_key(item: &FiledDocument) -> (String, Regulator) {
 
 /// True when at least one source can be reached.
 pub fn available() -> bool {
-    crate::sedar::available() || crate::edgar::available()
+    crate::edgar::available()
 }
 
 /// What a reading made of a document: its title, a sentence, and whether it
@@ -147,17 +150,15 @@ pub trait Regulators {
 pub struct Live;
 
 impl Regulators for Live {
-    fn filer(&self, listing: &ListingKey, today: &str) -> Option<(Regulator, Fetched<Result<String, String>>)> {
+    fn filer(&self, listing: &ListingKey, _today: &str) -> Option<(Regulator, Fetched<Result<String, String>>)> {
         if listing.us() || listing.otc() {
             let found = crate::edgar::filer_of(listing).map(|f| f.map(|(cik, _)| cik.to_string()));
             return Some((Regulator::Sec, found));
         }
         if listing.canadian() {
-            let found = issuer_name(listing).and_then(|n| match n {
-                Ok(name) => crate::sedar::profile_of(&name, today),
-                Err(why) => Ok(Err(why)),
-            });
-            return Some((Regulator::Sedar, found));
+            // TMX lists a Canadian listing's SEDAR+ filings under the form its quote is asked by
+            let form = bagholder_sources::venue::tmx_form(listing.symbol(), listing.venue()).ok_or_else(|| format!("TMX names no form for {}.", listing.named()));
+            return Some((Regulator::Sedar, Ok(form)));
         }
         None
     }
@@ -168,7 +169,7 @@ impl Regulators for Live {
                 let cik: i64 = filer.id.parse().map_err(|_| SourceError::Other(format!("{} is not a CIK", repr_quoted(&filer.id))))?;
                 crate::edgar::fetch(cik, limit)
             }
-            Regulator::Sedar => crate::sedar::fetch_profile(&filer.id, limit),
+            Regulator::Sedar => crate::tmx_filings::fetch(&filer.id, &crate::clock_now().0, limit),
         }
     }
 
@@ -183,21 +184,6 @@ fn fetch_failed(e: crate::http::FetchError) -> SourceError {
     match e {
         crate::http::FetchError::Offline => SourceError::Offline,
         e => SourceError::Unavailable(crate::http::describe_failure(&e)),
-    }
-}
-
-/// The issuer's name a Canadian listing's exchange gives: the TSX directory's
-/// company record that holds the symbol, for the TSX and the TSX Venture; TMX's
-/// quote's name for the CSE and Cboe Canada. Why none, where none does.
-pub fn issuer_name(listing: &ListingKey) -> Fetched<Result<String, String>> {
-    let failed = fetch_failed;
-    match listing.venue() {
-        "XTSE" | "XTSX" => Ok(crate::search::tsx_issuer_name(listing).map_err(failed)?.ok_or_else(|| format!("The TSX's directory names no single company holding {}.", listing.symbol()))),
-        _ => {
-            let form = bagholder_sources::venue::tmx_form(listing.symbol(), listing.venue()).ok_or_else(|| SourceError::Other(format!("no TMX form for {listing}")))?;
-            let q = crate::tmx::fetch_tmx_listing(&form).map_err(failed)?;
-            Ok(q.map(|q| q.name).filter(|n| !n.trim().is_empty()).ok_or_else(|| format!("TMX Money names no company for {}.", listing.symbol())))
-        }
     }
 }
 
@@ -243,7 +229,7 @@ fn outcome_of(e: &SourceError) -> SourceOutcome {
 /// source. (bytes, content type).
 pub fn document(row: &FiledDocument) -> Fetched<(Vec<u8>, String)> {
     match row.source {
-        Regulator::Sedar => crate::sedar::document(row),
+        Regulator::Sedar => crate::tmx_filings::document(row),
         Regulator::Sec => crate::edgar::document(row),
     }
 }
@@ -252,7 +238,7 @@ pub fn document(row: &FiledDocument) -> Fetched<(Vec<u8>, String)> {
 /// where the provider can tell.
 pub fn content(row: &FiledDocument) -> Fetched<(Vec<u8>, String)> {
     match row.source {
-        Regulator::Sedar => crate::sedar::document(row),
+        Regulator::Sedar => crate::tmx_filings::document(row),
         Regulator::Sec => crate::edgar::content(row),
     }
 }
@@ -264,14 +250,14 @@ pub fn content(row: &FiledDocument) -> Fetched<(Vec<u8>, String)> {
 pub fn quick_title(row: &FiledDocument) -> Option<String> {
     match row.source {
         Regulator::Sec => crate::formnames::title_of(&row.form),
-        Regulator::Sedar => crate::sedar::enrichment(row).map(|e| e.subject),
+        Regulator::Sedar => crate::tmx_filings::enrichment(row).map(|e| e.subject),
     }
 }
 
 pub fn enrichment(row: &FiledDocument) -> Option<Enrichment> {
     match row.source {
         Regulator::Sec => crate::edgar::enrichment(row),
-        Regulator::Sedar => crate::sedar::enrichment(row),
+        Regulator::Sedar => crate::tmx_filings::enrichment(row),
     }
 }
 
@@ -280,7 +266,7 @@ pub fn enrichment(row: &FiledDocument) -> Option<Enrichment> {
 /// today it always reads as a string.
 pub fn categorize(row: &FiledDocument) -> String {
     let derived = match row.source {
-        Regulator::Sedar => crate::sedar::categorize(row),
+        Regulator::Sedar => crate::tmx_filings::categorize(row),
         Regulator::Sec => crate::edgar::categorize(row),
     };
     if derived.is_empty() { row.category.clone() } else { derived }

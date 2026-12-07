@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake clang lib
 WORKDIR /src
 COPY rust/rust-toolchain.toml rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/crates crates
-RUN cargo build --release --locked --bin bagholder --bin bagholder-browser --bin sedar
+RUN cargo build --release --locked --bin bagholder --bin bagholder-browser
 
 # The release's own binaries, for the platform being built.
 FROM scratch AS prebuilt
@@ -46,7 +46,7 @@ RUN chmod +x /usr/local/bin/bagholder-entrypoint
 
 FROM runtime
 WORKDIR /app
-COPY --from=binaries /src/target/release/bagholder /src/target/release/bagholder-browser /src/target/release/sedar ./
+COPY --from=binaries /src/target/release/bagholder /src/target/release/bagholder-browser ./
 COPY --from=web /web/dist ./web/dist
 
 RUN mkdir -p /data && chown bagholder:bagholder /data && chmod 700 /data

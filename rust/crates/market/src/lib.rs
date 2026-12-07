@@ -6,7 +6,6 @@ pub mod http;
 pub mod interlisted;
 pub mod parse;
 pub mod search;
-pub mod sedar;
 pub mod shorts;
 pub mod stored;
 pub mod disclosures;
@@ -22,6 +21,7 @@ pub mod news;
 pub mod history;
 pub mod quotes;
 pub mod tmx;
+pub mod tmx_filings;
 pub mod universes;
 pub mod xls;
 

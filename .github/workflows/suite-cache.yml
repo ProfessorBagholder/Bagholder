@@ -78,7 +78,7 @@ jobs:
       - name: The image's binaries and the made-up book's
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          cargo build --locked --bin bagholder --bin bagholder-browser --bin sedar
+          cargo build --locked --bin bagholder --bin bagholder-browser
           cargo build --locked --bin bagholder --features demo
         working-directory: rust
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0

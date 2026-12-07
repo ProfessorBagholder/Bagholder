@@ -156,27 +156,24 @@ fn an_sec_document_read_offline_is_refused_by_its_kind() {
     assert!(matches!(bagholder_market::edgar::document(&row), Err(bagholder_market::disclosures::SourceError::Offline)));
 }
 
-/// A Canadian listing's filer asked in a process told to stay off the network:
-/// the exchange's directory and SEDAR+ are refused by their kind, never said as
-/// a failure of either (brief 45, 4).
+/// A Canadian listing's filings asked in a process told to stay off the network:
+/// its filer is its TMX form, which asks no one, and TMX's list and the document
+/// it links are refused by their kind, never said as a failure of either (brief 45, 4).
 #[test]
-fn a_canadian_filer_asked_offline_is_refused_by_its_kind() {
+fn a_canadian_listings_filings_asked_offline_are_refused_by_their_kind() {
     use bagholder_market::disclosures::{self as d, Regulators, SourceError};
     offline();
-    for venue in ["TSX", "TSX-V", "CSE", "NEO"] {
+    for (venue, form) in [("TSX", "ZQOFF"), ("TSX-V", "ZQOFF"), ("CSE", "ZQOFF:CNX"), ("NEO", "ZQOFF:AQL")] {
         let listing = bagholder_core::ListingKey::on("ZQOFF", venue).unwrap();
-        assert!(matches!(d::issuer_name(&listing), Err(SourceError::Offline)), "{venue}");
         let (_, found) = d::Live.filer(&listing, "2026-09-16").unwrap();
-        assert!(matches!(found, Err(SourceError::Offline)), "{venue}: {found:?}");
+        assert_eq!(found.ok(), Some(Ok(form.to_string())), "{venue}");
     }
-    assert!(matches!(bagholder_market::sedar::profile_of("Zqoff Corp", "2026-09-16"), Err(SourceError::Offline)));
-    assert!(matches!(bagholder_market::sedar::fetch_profile("000000001", 5), Err(SourceError::Offline)));
-    // a document of the profile, downloaded and read for its content (brief 46, 4)
-    assert!(matches!(bagholder_market::sedar::download_bytes("000000001", "sedar:1", Some("Zqoff Corp")), Err(SourceError::Offline)));
+    let filer = bagholder_market::stored::feeds::Filer { source: bagholder_market::stored::feeds::Regulator::Sedar, id: "ZQOFF".into() };
+    assert!(matches!(d::Live.documents(&filer, 5), Err(SourceError::Offline)));
     let row = bagholder_market::stored::feeds::FiledDocument {
-        id: "sedar:1".into(), source: bagholder_market::stored::feeds::Regulator::Sedar, category: String::new(), profile_no: "000000001".into(), issuer: "Zqoff Corp".into(),
-        form: "Interim MD&A".into(), title: String::new(), date: String::new(), date_text: String::new(), size: String::new(),
-        url: "https://www.sedarplus.ca/x?drmKey=1".into(),
+        id: "sedar:qm:5a1c00000000000000000001".into(), source: bagholder_market::stored::feeds::Regulator::Sedar, category: String::new(), profile_no: String::new(), issuer: String::new(),
+        form: "MD&A".into(), title: String::new(), date: String::new(), date_text: String::new(), size: String::new(),
+        url: "https://app.quotemedia.com/data/downloadFiling?webmasterId=101020&ref=5a1c00000000000000000001".into(),
     };
     assert!(matches!(d::content(&row), Err(SourceError::Offline)), "{:?}", d::content(&row).err());
     assert!(matches!(d::document(&row), Err(SourceError::Offline)), "{:?}", d::document(&row).err());

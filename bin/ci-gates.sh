@@ -116,7 +116,7 @@ check_browser() {
   return 1
 }
 
-# The image: the same crates, the helper and sedar's crate, the page, and the
+# The image: the same crates, the helper, the page, and the
 # files the image and its check are built from.
 check_container() {
   not_the_running_code "$1" && return 1
