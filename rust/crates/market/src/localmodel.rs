@@ -107,9 +107,22 @@ pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 30);
 /// The server loading the model.
 pub const START_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long one answer is waited for: a bound for a server that hangs, not a
+/// guess at how long an answer takes. On a two-core machine the model reads about
+/// 2.5 tokens of prompt a second (2026-12-07: 221 tokens in 92 s, 669 in 265 s), so
+/// a prompt of `enrich::MAX_TEXT` characters (about 330 tokens) takes some 130 s,
+/// and ten minutes covers a machine four times slower; `BAGHOLDER_LLM_CHAT_TIMEOUT`
+/// sets another.
+pub const CHAT_TIMEOUT_SEC: f64 = 600.0;
+
 fn chat_timeout() -> Duration {
-    Duration::from_secs_f64(env("BAGHOLDER_LLM_CHAT_TIMEOUT", "40").parse().unwrap_or(40.0))
+    Duration::from_secs_f64(env("BAGHOLDER_LLM_CHAT_TIMEOUT", "").parse().unwrap_or(CHAT_TIMEOUT_SEC))
 }
+
+/// The model answers one prompt at a time, and a request sent beside another only
+/// waits behind it (and, given up on, leaves the server working for no one): one
+/// is asked at a time.
+static CHAT_TURN: Mutex<()> = Mutex::new(());
 
 /// The domains the model is fetched from: Hugging Face's own, and their subdomains,
 /// on every hop of the download's redirects (the pinned file answers with a
@@ -537,15 +550,18 @@ pub fn shutdown() {
     }
 }
 
-/// One completion from the local model over the
-/// OpenAI-compatible API both Ollama and llamafile speak, or "".
-pub fn chat(prompt: &str, max_tokens: i64) -> String {
+/// One completion from the local model over the OpenAI-compatible API both
+/// Ollama and llamafile speak: what it answered ("" where it answered nothing),
+/// or why it gave no answer -- none up to ask, or a request that failed, timed out
+/// or answered something unreadable. A failure is never an empty answer: the
+/// document asked about is no emptier for the model being away.
+pub fn chat(prompt: &str, max_tokens: i64) -> Result<String, String> {
     if let Some(r) = hooks::CHAT.with(|h| h.borrow().as_ref().map(|f| f(prompt, max_tokens))) {
-        return r;
+        return Ok(r);
     }
     let base = endpoint();
     if base.is_empty() {
-        return String::new();
+        return Err("no local model is up".into());
     }
     let model = { let m = state().lock().unwrap().model.clone(); if m.is_empty() { "local".to_string() } else { m } };
     let body = json!({
@@ -560,28 +576,26 @@ pub fn chat(prompt: &str, max_tokens: i64) -> String {
     });
     let text = serde_json::to_string(&body).expect("a JSON value always serializes");
     let url = format!("{}/v1/chat/completions", base);
+    let _turn = CHAT_TURN.lock().unwrap_or_else(|e| e.into_inner());
     let got = match hooks::POST.with(|h| h.borrow().as_ref().map(|f| f(&url, &text))) {
         Some(r) => r,
         None => bagholder_net::client::request("POST", &url, &[("Content-Type", "application/json")], Some(text.as_bytes()), chat_timeout())
             .map(|r| r.text())
             .map_err(|e| e.to_string()),
     };
-    let body = match got {
-        Ok(b) => b,
-        Err(_) => return String::new(),
-    };
-    let v: Value = match serde_json::from_str(&body) { Ok(v) => v, Err(_) => return String::new() };
+    let body = got.map_err(|e| format!("the local model did not answer: {e}"))?;
+    let v: Value = serde_json::from_str(&body).map_err(|e| format!("the local model's answer does not read: {e}"))?;
     let content = v
         .get("choices")
         .and_then(|c| c.as_array())
         .and_then(|a| a.first())
         .and_then(|c| c.get("message"))
         .and_then(|m| m.get("content"));
-    match content {
+    Ok(match content {
         Some(Value::String(s)) => bagholder_model::textrules::trim_space(s).to_string(),
         Some(Value::Null) | None => String::new(),
         Some(other) => bagholder_model::textrules::trim_space(&bagholder_model::value::s(Some(other))).to_string(),
-    }
+    })
 }
 
 #[cfg(test)]

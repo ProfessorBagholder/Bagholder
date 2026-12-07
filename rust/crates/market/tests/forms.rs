@@ -55,13 +55,13 @@ fn test_a_form_this_app_cannot_read_is_not_summarized_at_all() {
     let unknown = "Form 51-999F9 Something New (YYYY-MM-DD) refer to Part B of the Instructions. Complete Schedule 2 for each holder. Select only one. If applicable, provide the filing date.";
     let text = enrich::document_text(unknown.as_bytes(), "text/html");
     assert!(forms::is_form(&text), "{}", text);
-    let out = enrich::enrich_document("sedar", unknown.as_bytes(), "text/html");
+    let out = enrich::enrich_document("sedar", unknown.as_bytes(), "text/html").unwrap();
     assert!(out.subject.is_empty() && out.summary.is_empty() && out.final_);
 }
 
 #[test]
 fn test_a_form_this_app_reads_never_sees_a_model() {
-    let out = enrich::enrich_document("sedar", F1.as_bytes(), "text/html");
+    let out = enrich::enrich_document("sedar", F1.as_bytes(), "text/html").unwrap();
     assert_eq!(out.subject, "Exempt distribution of $1,500,000");
     assert!(out.summary.contains("1 purchaser"));
 }
