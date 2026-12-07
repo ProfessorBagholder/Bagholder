@@ -70,7 +70,7 @@ fn test_a_read_that_fails_is_the_answer_of_the_request_never_an_empty_list() {
     assert!(crate::feeds::filings_stored(&app, &qnc).unwrap().filings.is_empty());
     let c = app.cache().unwrap();
     // its filer settled, so its filings are read
-    bagholder_market::stored::feeds::settle_listing_filers(&c, &qnc, bagholder_market::stored::feeds::Regulator::Sedar, Ok(&[("000012345".to_string(), bagholder_market::stored::feeds::SettledBy::SedarName)]), "2026-09-15T00:00:00Z").unwrap();
+    bagholder_market::stored::feeds::settle_listing_filers(&c, &qnc, bagholder_market::stored::feeds::Regulator::Sedar, Ok(&[("QNC".to_string(), bagholder_market::stored::feeds::SettledBy::TmxForm)]), "2026-09-15T00:00:00Z").unwrap();
     c.execute("ALTER TABLE filings RENAME TO filings_away", []).unwrap();
     let e = crate::feeds::filings_stored(&app, &qnc).unwrap_err();
     assert!(e.contains("filings"), "{e}");

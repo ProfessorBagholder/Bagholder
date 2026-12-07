@@ -14,7 +14,7 @@ use ts_rs::TS;
 
 use bagholder_diff_derive::Diff;
 use bagholder_market::disclosures::{self, SourceOutcome};
-use bagholder_market::{edgar, enrich, localmodel, news, sedar};
+use bagholder_market::{edgar, enrich, localmodel, news};
 use bagholder_model::securities::Security;
 use bagholder_core::ListingKey;
 use bagholder_market::stored::feeds::{self as sf, FiledDocument, Filing, NewsItem, Regulator};
@@ -133,14 +133,18 @@ const INTERLISTED_SOURCE: &str = "tsx";
 /// regulator lists it under, or why none settles.
 fn settle_own(c: &Connection, key: &ListingKey, regulators: &dyn disclosures::Regulators) -> Result<(), String> {
     let Some(source) = own_regulator(key) else { return Ok(()) };
-    let checked = sf::listing_filers_checked_at(c, key, source).map_err(|e| e.to_string())?;
-    if age_hours(&checked).is_some_and(|h| h < FILERS_RECHECK_HOURS) {
-        return Ok(());
-    }
-    // a regulator that could not be asked rests before it is asked again, its failure said meanwhile
     let subject = key.to_string();
-    if let Some(f) = sf::read_failure(c, &subject, source.as_str()).map_err(|e| e.to_string())?.filter(|f| resting(Some(f))) {
-        return Err(f.why);
+    // a Canadian listing's filer is its TMX form, which asks no one: settled on every
+    // read, so one SEDAR+ settled by name, or a failure of SEDAR+'s, never stands
+    if source == Regulator::Sec {
+        let checked = sf::listing_filers_checked_at(c, key, source).map_err(|e| e.to_string())?;
+        if age_hours(&checked).is_some_and(|h| h < FILERS_RECHECK_HOURS) {
+            return Ok(());
+        }
+        // a regulator that could not be asked rests before it is asked again, its failure said meanwhile
+        if let Some(f) = sf::read_failure(c, &subject, source.as_str()).map_err(|e| e.to_string())?.filter(|f| resting(Some(f))) {
+            return Err(f.why);
+        }
     }
     let Some((_, found)) = regulators.filer(key, &today()) else { return Ok(()) };
     let now = now_iso();
@@ -154,7 +158,7 @@ fn settle_own(c: &Connection, key: &ListingKey, regulators: &dyn disclosures::Re
         }
     };
     sf::read_answered(c, &subject, source.as_str()).map_err(|e| e.to_string())?;
-    let by = if source == Regulator::Sec { sf::SettledBy::SecTicker } else { sf::SettledBy::SedarName };
+    let by = if source == Regulator::Sec { sf::SettledBy::SecTicker } else { sf::SettledBy::TmxForm };
     match found {
         Ok(id) => sf::settle_listing_filers(c, key, source, Ok(&[(id, by)]), &now),
         Err(why) => sf::settle_listing_filers(c, key, source, Err(&why), &now),
@@ -280,7 +284,12 @@ fn naming_held(c: &Connection, holding: bool) -> Result<bool, String> {
 
 /// What makes a filing itself.
 pub fn filing_mark(r: &Filing) -> [String; 5] {
-    [r.doc.source.as_str().to_string(), r.doc.date.clone(), r.doc.form.clone(), r.doc.title.clone(), r.doc.size.clone()]
+    // a row with neither a title nor a size (TMX's list of SEDAR+ filings states
+    // neither) has nothing else to tell two of one form filed on one day apart:
+    // its id names it. Rows read before sit behind their stream's watermark, so
+    // a mark this changes tells nothing again.
+    let named = if r.doc.title.is_empty() && r.doc.size.is_empty() { r.doc.id.clone() } else { r.doc.title.clone() };
+    [r.doc.source.as_str().to_string(), r.doc.date.clone(), r.doc.form.clone(), named, r.doc.size.clone()]
 }
 
 /// A listing followed for filings: its key, and what it is called and where, as
@@ -1256,27 +1265,9 @@ pub fn refresh_filings_in(app: &Arc<App>, c: &Connection, key: &ListingKey, regu
     };
     let mut total = 0i64;
     let now = now_iso();
-    // the profiles SEDAR+ settled by the listing's own exact name
-    let by_name: Vec<sf::Filer> = sf::listing_filers(c, key).map_err(|e| e.to_string())?.into_iter().filter(|(_, by)| *by == sf::SettledBy::SedarName).map(|(f, _)| f).collect();
-    let since = bagholder_model::dates::shift_date(&today(), -bagholder_market::sedar::LISTED_FILING_WINDOW_DAYS);
     for filer in &filers {
-        let stored = sf::filings_of(c, std::slice::from_ref(filer)).map_err(|e| e.to_string())?;
-        let held = stored.len();
+        let held = sf::filings_of(c, std::slice::from_ref(filer)).map_err(|e| e.to_string())?.len();
         let read = regulators.documents(filer, 200);
-        // one exact match that has filed nothing within the window a listed issuer
-        // files in is a dormant profile, never a listed issuer's: a miss, as a tie
-        // narrowed to none is (`sedar::pick_profile`), judged from the newest of the
-        // documents just read and those stored (an answer that came back empty
-        // leaves the stored ones standing, and says nothing of the profile)
-        if let Ok(rows) = &read {
-            let newest = rows.iter().map(|r| r.date.as_str()).chain(stored.iter().map(|r| r.doc.date.as_str())).max();
-            if by_name.contains(filer) && newest.is_none_or(|d| d < since.as_str()) {
-                let why = format!("The one SEDAR+ issuer under {}'s name has filed nothing in the last {} days: it is no listed issuer's profile.", key.named(), bagholder_market::sedar::LISTED_FILING_WINDOW_DAYS);
-                sf::settle_listing_filers(c, key, filer.source, Err(&why), &now).map_err(|e| e.to_string())?;
-                outcomes.insert(filer.source, SourceOutcome { available: true, matched: false, filer: false, count: 0, error: why });
-                continue;
-            }
-        }
         let outcome = match read {
             Ok(rows) if rows.is_empty() && held > 0 => {
                 log(&format!("bagholder disclosures: {key}: {} answered empty for {}; the stored rows stand", filer.source.as_str(), filer.id));
@@ -1335,7 +1326,8 @@ fn source_status(c: &Connection, key: &ListingKey) -> Result<BTreeMap<String, So
     };
     let have: HashSet<Regulator> = sf::filings_of(c, &filers_kept(c, key)?).map_err(|e| e.to_string())?.iter().map(|r| r.doc.source).collect();
     let mut out = BTreeMap::new();
-    for (source, dep) in [(Regulator::Sedar, sedar::available()), (Regulator::Sec, edgar::available())] {
+    // TMX's filing list, as EDGAR, needs nothing installed
+    for (source, dep) in [(Regulator::Sedar, true), (Regulator::Sec, edgar::available())] {
         let st = stored.get(&source);
         // "available" is whether the last read actually reached the source, not merely
         // whether its dependency is installed: a stored outcome that recorded the source
@@ -2032,12 +2024,13 @@ mod tests {
 
     /// A read that fails rests before it is asked again, on a rest that grows with
     /// each failure in a row, and is said until a read goes through: the TSX's
-    /// interlisted list, and a regulator asked who files a listing never settled.
+    /// interlisted list, and the SEC asked who files a listing never settled (a
+    /// Canadian listing's filer is its TMX form, which asks no one).
     #[test]
     fn a_failed_read_rests_and_is_never_said_in_the_header() {
         let (_home, app) = built_app();
         let c = store();
-        let key = on("XYZ", "TSX");
+        let key = on("XYZ", "NYSE");
         let mut r = Regs::new();
         r.list_down = true;
         r.filers_down = true;
@@ -2051,7 +2044,7 @@ mod tests {
         }
         assert_eq!((r.lists_read.get(), r.asked.get()), (1, 1), "each failure asked once over six passes");
         let out = v(filings_payload_in(&app, &c, &key, false, &|| refresh_filings_in(&app, &c, &key, &r)));
-        assert!(f(&out["sources"]["SEDAR+"], "error").contains("could not be asked"), "the failure said while it rests: {out}");
+        assert!(f(&out["sources"]["SEC"], "error").contains("could not be asked"), "the failure said while it rests: {out}");
         // past the first rest: asked again, and failing twice in a row, never said in
         // the header: a market source's failure goes to the log (brief 79, amended
         // 2026-10-28)
@@ -2068,12 +2061,87 @@ mod tests {
         age("read_failures", "failed_at", bagholder_sources::market::grown_rest(FAILED_READ_REST, 2).as_secs());
         r.list_down = false;
         r.filers_down = false;
-        r.filers = vec![(key.clone(), Ok("000000001".into()))];
+        r.filers = vec![(key.clone(), Ok("1".into()))];
         refresh_filings_in(&app, &c, &key, &r).unwrap();
         assert_eq!((r.lists_read.get(), r.asked.get()), (3, 3));
         assert!(!said());
         let left: i64 = c.query_row("SELECT COUNT(*) FROM read_failures", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    /// A Canadian listing's disclosures are the SEDAR+ filings TMX lists under its
+    /// TMX form (a made-up list shaped as one issuer's of 2026-12-07): its news
+    /// releases newest first, each titled and summarized from its own document's
+    /// text, and the first read's back catalogue only marked seen, so the switch
+    /// from SEDAR+ tells of nothing filed before it; a document filed since is told.
+    #[test]
+    fn a_canadian_listings_disclosures_are_tmxs_list_read_from_their_own_documents() {
+        use bagholder_market::localmodel::hooks;
+        let (_home, app) = built_app();
+        let c = store();
+        let book = notices(&app).unwrap();
+        notify::set_settings(&book, &serde_json::from_value(json!({"disclosuresHeld": true})).unwrap()).unwrap();
+        let inst = known_filing_listings(&app, &["held".into()]).unwrap().into_iter().find(|l| own_regulator(&l.key) == Some(Regulator::Sedar)).expect("a held Canadian listing");
+        let key = inst.key.clone();
+        let form = bagholder_sources::venue::tmx_form(key.symbol(), key.venue()).expect("its TMX form");
+        let listed: serde_json::Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fixtures/tmx-company-filings.json"))).unwrap();
+        let docs = bagholder_market::tmx_filings::parse(&listed).unwrap();
+        let mut r = Regs::new();
+        r.filers = vec![(key.clone(), Ok(form.clone()))];
+        r.documents = vec![(filer(&form, Regulator::Sedar), Ok(docs.clone()))];
+        let sweep = |r: &Regs| sweep_filings_in(&app, &c, &book, &|k| refresh_filings_in(&app, &c, k, r)).unwrap();
+        assert_eq!(sweep(&r), 0, "the first read marks the back catalogue seen: nothing is told");
+        let page = filings_payload_in(&app, &c, &key, false, &|| refresh_filings_in(&app, &c, &key, &r)).unwrap();
+        let newest: Vec<(&str, &str, &str)> = page.filings.iter().take(2).map(|f| (f.doc.id.as_str(), f.doc.date.as_str(), f.doc.category.as_str())).collect();
+        assert_eq!(newest, [("sedar:qm:5a1c00000000000000000007", "2026-12-07", "News releases"), ("sedar:qm:5a1c00000000000000000006", "2026-12-02", "News releases")], "the news releases, newest first");
+        assert_eq!(page.filings.len(), 7, "every row with a document; the one with none passed over");
+        // the newest release read from its own document, a PDF with no title of its
+        // own: the model is answered only where the document's text reached it
+        struct Pdf;
+        impl Readers for Pdf {
+            fn summary_available(&self) -> bool { true }
+            fn summary_status(&self) -> &'static str { "ready" }
+            fn wait_for_summary(&self, _: f64) -> bool { true }
+            fn disclosures_available(&self) -> bool { true }
+            fn content(&self, _: &FiledDocument) -> disclosures::Fetched<(Vec<u8>, String)> {
+                Ok((include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fixtures/zqx-news-release.pdf")).to_vec(), "application/pdf".into()))
+            }
+        }
+        hooks::CHAT.with(|h| {
+            *h.borrow_mut() = Some(Box::new(|prompt: &str, _| match (prompt.contains("opened its northern drill program"), prompt.starts_with("Give a short, specific title")) {
+                (false, _) => String::new(),
+                (true, true) => "Northern Drill Program Opened".into(),
+                (true, false) => "The company opened its northern drill program, with two rigs on its eastern claims.".into(),
+            }))
+        });
+        let got = filings_enrich_in(&c, Regulator::Sedar, "sedar:qm:5a1c00000000000000000007", &Pdf);
+        hooks::CHAT.with(|h| *h.borrow_mut() = None);
+        let got = got.unwrap();
+        assert_eq!(got.subject, "Northern Drill Program Opened");
+        assert_eq!(got.summary, "The company opened its northern drill program, with two rigs on its eastern claims.");
+        // a document filed since is told, once
+        let mut since = docs.iter().find(|d| d.form == "Material change report").unwrap().clone();
+        since.id = "sedar:qm:5a1c00000000000000000008".into();
+        since.date = "2026-12-08".into();
+        r.documents = vec![(filer(&form, Regulator::Sedar), Ok(std::iter::once(since).chain(docs).collect()))];
+        c.execute("UPDATE filer_fetches SET fetched_at = ?", [crate::app::stamp_of(now_unix() as i64 - 3600)]).unwrap();
+        assert_eq!(sweep(&r), 1, "the report filed since is told");
+        c.execute("UPDATE filer_fetches SET fetched_at = ?", [crate::app::stamp_of(now_unix() as i64 - 3600)]).unwrap();
+        assert_eq!(sweep(&r), 0, "and never again");
+    }
+
+    /// Two documents of one form filed on one day, rows with neither a title nor a
+    /// size (TMX's list states neither), are two marks, told apart by their ids;
+    /// a row with either keeps the mark it always had.
+    #[test]
+    fn same_day_documents_of_one_form_with_no_title_or_size_are_two_marks() {
+        let row = |id: &str, title: &str, size: &str| Filing {
+            doc: FiledDocument { id: id.into(), source: Regulator::Sedar, category: String::new(), profile_no: String::new(), issuer: String::new(), form: "News release".into(), title: title.into(), date: "2026-12-07".into(), date_text: String::new(), size: size.into(), url: String::new() },
+            subject: String::new(), summary: String::new(), enriched_at: String::new(), enrich_version: None, enrich_final: false, enrich_reads: 0, fetched_at: String::new(), unlisted_at: String::new(),
+        };
+        assert_ne!(filing_mark(&row("sedar:qm:a", "", "")), filing_mark(&row("sedar:qm:b", "", "")));
+        assert_eq!(filing_mark(&row("sedar:1", "(English)", "292 KB")), ["SEDAR+", "2026-12-07", "News release", "(English)", "292 KB"]);
+        assert_eq!(filing_mark(&row("sec:1", "", "1 MB")), ["SEDAR+", "2026-12-07", "News release", "", "1 MB"]);
     }
 
     /// What was told of a filer's documents is never told again: a document met
@@ -2112,9 +2180,9 @@ mod tests {
     fn a_listings_filers_are_asked_again_each_day_and_the_interlisted_list_read_once_a_day() {
         let (_home, app) = built_app();
         let c = store();
-        let key = on("XYZ", "TSX");
+        let key = on("XYZ", "NYSE");
         let mut r = Regs::new();
-        r.filers = vec![(key.clone(), Err("SEDAR+ lists two issuers named Xyz Corp, each with filings in the last 485 days.".into()))];
+        r.filers = vec![(key.clone(), Err("The SEC's list names no company for XYZ.".into()))];
         for _ in 0..4 {
             refresh_filings_in(&app, &c, &key, &r).unwrap();
         }
@@ -2122,43 +2190,32 @@ mod tests {
         let old = crate::app::stamp_of(now_unix() as i64 - (FILERS_RECHECK_HOURS * 3600.0) as i64 - 1);
         c.execute("UPDATE listing_filer_misses SET checked_at = ?", [&old]).unwrap();
         set_meta(&c, "interlisted:read_at", &old).unwrap();
-        r.filers = vec![(key.clone(), Ok("000000001".into()))];
-        r.documents = vec![(filer("000000001", Regulator::Sedar), Ok(vec![item(Regulator::Sedar, 1, "000000001")]))];
+        r.filers = vec![(key.clone(), Ok("1".into()))];
+        r.documents = vec![(filer("1", Regulator::Sec), Ok(vec![item(Regulator::Sec, 1, "1")]))];
         refresh_filings_in(&app, &c, &key, &r).unwrap();
         assert_eq!((r.asked.get(), r.lists_read.get()), (2, 2), "a day on: both asked again");
-        assert_eq!(filers_kept(&c, &key).unwrap(), [filer("000000001", Regulator::Sedar)], "the new answer replaces the tie");
+        assert_eq!(filers_kept(&c, &key).unwrap(), [filer("1", Regulator::Sec)], "the new answer replaces the miss");
     }
 
-    /// One exact SEDAR+ match is the listing's filer only where it has filed within
-    /// the window a listed issuer files in, read from its documents with no request
-    /// of its own; a dormant one is a miss, said, and none of its documents shown.
+    /// A Canadian listing's filer is its TMX form, which asks no one: it is settled
+    /// on every read, so a filer SEDAR+ settled by name before it walled off
+    /// automated readers is replaced at the listing's first read, never a day on.
     #[test]
-    fn one_exact_sedar_match_that_has_not_filed_within_the_window_is_a_miss() {
+    fn a_canadian_listings_filer_is_its_tmx_form_settled_on_every_read() {
         let (_home, app) = built_app();
-        let window = bagholder_market::sedar::LISTED_FILING_WINDOW_DAYS;
-        for (days_ago, kept) in [(0, true), (window, true), (window + 1, false), (4000, false)] {
-            let c = store();
-            let key = on("XYZ", "TSX");
-            let mut r = Regs::new();
-            r.filers = vec![(key.clone(), Ok("000000001".into()))];
-            let mut doc = item(Regulator::Sedar, 1, "000000001");
-            doc.date = bagholder_model::dates::shift_date(&today(), -days_ago);
-            r.documents = vec![(filer("000000001", Regulator::Sedar), Ok(vec![doc]))];
-            refresh_filings_in(&app, &c, &key, &r).unwrap();
-            assert_eq!(!filers_kept(&c, &key).unwrap().is_empty(), kept, "{days_ago} days ago");
-            assert_eq!(shown(&c, &key).len(), usize::from(kept), "{days_ago} days ago");
-            if !kept {
-                let why = sf::listing_filer_miss(&c, &key, Regulator::Sedar).unwrap().expect("a miss").0;
-                assert!(why.contains(&format!("{window} days")), "{why}");
-            }
-        }
-        // a filer with no documents at all has filed nothing in the window either
         let c = store();
-        let key = on("XYZ", "TSX");
+        let key = on("QNC", "TSX-V");
+        sf::settle_listing_filers(&c, &key, Regulator::Sedar, Ok(&[("000012345".to_string(), sf::SettledBy::SedarName)]), &now_iso()).unwrap();
         let mut r = Regs::new();
-        r.filers = vec![(key.clone(), Ok("000000001".into()))];
-        refresh_filings_in(&app, &c, &key, &r).unwrap();
-        assert!(filers_kept(&c, &key).unwrap().is_empty());
+        r.filers = vec![(key.clone(), Ok("QNC".into()))];
+        r.documents = vec![(filer("QNC", Regulator::Sedar), Ok(vec![item(Regulator::Sedar, 1, "QNC")]))];
+        for n in 1..=3 {
+            refresh_filings_in(&app, &c, &key, &r).unwrap();
+            assert_eq!(r.asked.get(), n, "asked on every read");
+        }
+        assert_eq!(filers_kept(&c, &key).unwrap(), [filer("QNC", Regulator::Sedar)], "the profile SEDAR+ named is gone");
+        assert_eq!(sf::listing_filers(&c, &key).unwrap()[0].1, sf::SettledBy::TmxForm);
+        assert_eq!(shown(&c, &key), ["sedar:1"]);
     }
 
     /// An answer that comes back empty for a profile with recent documents stored

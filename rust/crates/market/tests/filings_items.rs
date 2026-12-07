@@ -1,5 +1,5 @@
-//! The disclosures pipeline, pinned end to end: SEDAR+'s result pages and
-//! EDGAR's submissions parsed into documents, what each source's own rules
+//! The disclosures pipeline, pinned end to end: TMX's list of a Canadian issuer's
+//! SEDAR+ filings and EDGAR's submissions parsed into documents, what each source's own rules
 //! read from a row without a reading (category, title, enrichment), the merge
 //! of every source with its outcome, and what the store keeps, keeps of a
 //! reading across a refresh, and reads back. The answers are held in
@@ -10,7 +10,7 @@
 
 use bagholder_core::ListingKey;
 use bagholder_market::disclosures::{self as d, Fetched, Regulators, SourceError};
-use bagholder_market::{edgar, sedar};
+use bagholder_market::{edgar, tmx_filings};
 use bagholder_market::stored::feeds::{self as sf, FiledDocument, Filer, Regulator};
 use serde_json::{json, Map, Value};
 
@@ -83,12 +83,10 @@ impl Regulators for Regs {
 fn answers() -> Value {
     let mut out = Map::new();
 
-    // SEDAR+: the result page, each row as a document, the issuer directory
-    let raw = sedar::parse_filings(&fixture("search_documents.html"));
-    out.insert("sedar_rows".into(), cell(&raw));
-    let sedar_items: Vec<_> = raw.iter().map(|r| sedar::to_item(r, "000012345")).collect();
+    // SEDAR+'s filings as TMX lists them (made up): each row with a document as one
+    let tmx: Value = serde_json::from_str(&fixture("tmx-company-filings.json")).unwrap();
+    let sedar_items = tmx_filings::parse(&tmx).unwrap();
     out.insert("sedar_items".into(), cell(&sedar_items));
-    out.insert("sedar_issuers".into(), cell(&sedar::parse_reporting_issuers(&fixture("reporting_issuers.html"))));
 
     // EDGAR: the submissions as documents
     let subs = |_: &str| -> Fetched<Value> { Ok(submissions()) };
@@ -118,9 +116,9 @@ fn answers() -> Value {
     let ok = |id: &str, docs: &[FiledDocument]| Answers { filer: Ok(Ok(id.into())), documents: Ok(docs.to_vec()) };
     let us = ListingKey::on("NVDA", "NASDAQ").unwrap();
     let ca = ListingKey::on("NVDA", "TSX").unwrap();
-    let both = Regs { sedar: ok("000012345", &sedar_items), sec: ok("1045810", &sec_items) };
-    let down = Regs { sedar: Answers { filer: Ok(Ok("000012345".into())), documents: Err(SourceError::Unavailable("SEDAR+ is unavailable.".into())) }, sec: ok("1045810", &[]) };
-    let named_no_one = Regs { sedar: Answers { filer: Ok(Err("SEDAR+ lists no single issuer named NVIDIA.".into())), documents: Ok(vec![]) }, sec: Answers { filer: Err(SourceError::Unavailable("sec.gov is resting".into())), documents: Ok(vec![]) } };
+    let both = Regs { sedar: ok("ZQX", &sedar_items), sec: ok("1045810", &sec_items) };
+    let down = Regs { sedar: Answers { filer: Ok(Ok("ZQX".into())), documents: Err(SourceError::Unavailable("SEDAR+ is unavailable.".into())) }, sec: ok("1045810", &[]) };
+    let named_no_one = Regs { sedar: Answers { filer: Ok(Err("TMX names no form for NVDA · TSX.".into())), documents: Ok(vec![]) }, sec: Answers { filer: Err(SourceError::Unavailable("sec.gov is resting".into())), documents: Ok(vec![]) } };
     out.insert("merge_both".into(), cell(&d::gather(&both, &us, Some(&ca), "2026-09-22", 12)));
     out.insert("merge_down".into(), cell(&d::gather(&down, &us, Some(&ca), "2026-09-22", 50)));
     out.insert("merge_error".into(), cell(&d::gather(&named_no_one, &us, Some(&ca), "2026-09-22", 50)));
@@ -134,7 +132,7 @@ fn answers() -> Value {
     }
     const NOW: &str = "2026-09-22T15:00:00Z";
     const LATER: &str = "2026-09-23T15:00:00Z";
-    let sedar_filer = Filer { source: Regulator::Sedar, id: "000012345".into() };
+    let sedar_filer = Filer { source: Regulator::Sedar, id: "ZQX".into() };
     let sec_filer = Filer { source: Regulator::Sec, id: "1045810".into() };
     let filers = [sedar_filer.clone(), sec_filer.clone()];
     sf::replace_filings(&conn, &sedar_filer, &sedar_items, NOW).unwrap();

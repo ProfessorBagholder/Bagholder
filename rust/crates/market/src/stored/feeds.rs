@@ -458,8 +458,12 @@ pub struct Filer {
 pub enum SettledBy {
     /// The SEC's ticker-and-exchange list names the listing's CIK.
     SecTicker,
-    /// SEDAR+ lists exactly one issuer by the name the listing's exchange gives.
+    /// SEDAR+ listed exactly one issuer by the name the listing's exchange gives:
+    /// how a Canadian listing's filer was settled before SEDAR+ walled off automated
+    /// readers, kept so such a row reads, and settled again by its TMX form.
     SedarName,
+    /// A Canadian listing's SEDAR+ filings are TMX's list under its TMX form.
+    TmxForm,
     /// The TSX's interlisted list pairs the listing with one whose filer this is.
     Interlisted,
 }
@@ -469,6 +473,7 @@ impl SettledBy {
         match self {
             SettledBy::SecTicker => "sec-ticker",
             SettledBy::SedarName => "sedar-name",
+            SettledBy::TmxForm => "tmx-form",
             SettledBy::Interlisted => "interlisted",
         }
     }
@@ -477,6 +482,7 @@ impl SettledBy {
         match s {
             "sec-ticker" => Some(SettledBy::SecTicker),
             "sedar-name" => Some(SettledBy::SedarName),
+            "tmx-form" => Some(SettledBy::TmxForm),
             "interlisted" => Some(SettledBy::Interlisted),
             _ => None,
         }
