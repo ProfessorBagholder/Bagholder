@@ -317,7 +317,7 @@
           "error": "offline: BAGHOLDER_OFFLINE is set"
         },
         "SEDAR+": {
-          "available": false,
+          "available": true,
           "matched": false,
           "filer": false,
           "error": ""
