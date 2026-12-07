@@ -183,16 +183,16 @@ pub fn write(home: &Path) -> Result<String, String> {
     let (td_ca, td_us, zq_ca, zq_us) = (listing("TD", "TSX")?, listing("TD", "NYSE")?, listing("ZQX", "TSX-V")?, listing("ZQX", "NASDAQ")?);
     sf::replace_interlisted(&market, &[sf::Interlisted { listing: td_ca.clone(), us_listing: td_us.clone(), name: "Toronto-Dominion Bank (The)".into() }], TODAY, SYNCED).map_err(err)?;
     let filers = [
-        (&td_ca, Regulator::Sedar, "000001001", SettledBy::SedarName, "Toronto-Dominion Bank"),
+        (&td_ca, Regulator::Sedar, "TD", SettledBy::TmxForm, "Toronto-Dominion Bank"),
         (&td_us, Regulator::Sec, "9001", SettledBy::SecTicker, "Toronto-Dominion Bank"),
-        (&zq_ca, Regulator::Sedar, "000002002", SettledBy::SedarName, "Zeta Quarry Exploration Ltd."),
+        (&zq_ca, Regulator::Sedar, "ZQX", SettledBy::TmxForm, "Zeta Quarry Exploration Ltd."),
         (&zq_us, Regulator::Sec, "9002", SettledBy::SecTicker, "Zenquix Software Inc."),
     ];
     let mut filed = 0;
     for (n, (key, source, id, by, issuer)) in filers.iter().enumerate() {
         sf::settle_listing_filers(&market, key, *source, Ok(&[(id.to_string(), *by)]), SYNCED).map_err(err)?;
         let (tag, form, url) = match source {
-            Regulator::Sedar => ("sedar", "Interim financial statements", format!("https://www.sedarplus.ca/demo?drmKey={id}")),
+            Regulator::Sedar => ("sedar:qm", "Interim financial statements/report", format!("https://app.quotemedia.com/data/downloadFiling?webmasterId=0&ref=demo{id}")),
             Regulator::Sec => ("sec", "6-K", format!("https://www.sec.gov/Archives/edgar/data/{id}/demo.htm")),
         };
         let docs: Vec<FiledDocument> = (0..2)
@@ -200,7 +200,7 @@ pub fn write(home: &Path) -> Result<String, String> {
                 id: format!("{tag}:demo-{id}-{k}"),
                 source: *source,
                 category: "Financials".into(),
-                profile_no: if *source == Regulator::Sedar { id.to_string() } else { String::new() },
+                profile_no: String::new(),
                 issuer: issuer.to_string(),
                 form: form.into(),
                 title: format!("{issuer} {form} {}", 2 - k),

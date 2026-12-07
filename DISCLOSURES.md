@@ -5,7 +5,7 @@ normalized to one shape, merged newest first. Two dimensions run through every
 item and both are open sets — a new source or a new category is additive:
 
 - **Source** — the regulator's filing system. Today: **SEDAR+** (Canadian company
-  filings) and **SEC EDGAR** (US filings, including US insider). Planned: **SEDI**
+  filings, as TMX Money lists them) and **SEC EDGAR** (US filings, including US insider). Planned: **SEDI**
   (Canadian insider), then other markets (UK, Australia, Hong Kong, Japan) as
   Bagholder adds brokerages or Wealthsimple adds listings.
 - **Category** — the kind of disclosure, the same words across sources: Financials,
@@ -22,19 +22,21 @@ The pipeline is in `rust/crates/market/src/`:
 - `disclosures.rs` — the pipeline: the shared vocabulary (categories), the provider
   registry, and the merge. It dispatches by the instrument's market, calls each
   covering provider, and returns one sorted list plus a per-source status.
-- `sedar.rs` — the SEDAR+ provider. Reaches the site through the `bagholder-browser`
-  helper installed beside `bagholder` (a browser TLS fingerprint, the only client its
-  Radware bot gate admits); resolves an issuer to its profile, lists filings,
-  downloads a PDF. Without the helper, SEDAR+ is unavailable and the other sources
-  still answer.
+- `tmx_filings.rs` — the SEDAR+ provider. SEDAR+ answers an automated reader with a
+  challenge only a browser running its script passes (Radware, 2026-12-07), and the app
+  does not get around a site's bot gate, so a Canadian listing's SEDAR+ filings are the
+  list TMX Money's own quote page publishes (`getCompanyFilings`), asked under the
+  listing's TMX form, each document a PDF QuoteMedia serves. TMX lists the TSX's and
+  the TSX Venture's issuers and some funds; it lists nothing for a CSE or Cboe Canada
+  listing, or for Harvest's and Ninepoint's funds.
 - `edgar.rs` — the SEC provider. A documented JSON API, no gate, no key. Set
   `BAGHOLDER_SEC_UA` to your own contact (SEC asks callers to identify themselves).
 
 An item is `{id, source, category, date, dateText, type, title, size, url}`, with
-`id` prefixed by source (`sedar:…`, `sec:…`) so a download routes back to the right
-provider. It is cached per symbol and refreshed when asked for and older than a day.
+`id` prefixed by source (`sedar:qm:…`, QuoteMedia's reference; `sec:…`) so a download
+routes back to the right provider. It is cached per symbol and refreshed when asked for and older than a day.
 
-## Three ways to reach it
+## Two ways to reach it
 
 ### 1. The running app's endpoint
 
@@ -46,8 +48,7 @@ While the app is running (default `http://127.0.0.1:8765`):
     GET /api/filings/doc?symbol=SHOP&id=<item id>       the document itself
 
 The payload carries the merged `filings`, a per-source `sources` status
-(available / matched), the `categories` vocabulary, the SEDAR+ `profileNo`, and
-`fetchedAt`. A filing never changes once filed.
+(available / matched), the `categories` vocabulary, and `fetchedAt`. A filing never changes once filed.
 
 ### 2. For an agent
 
@@ -57,27 +58,16 @@ everything the page shows: the `filings`, `filings_feed`, `filing_summary` and
 `filing_text` tools (Agents in Bagholder's menu). The earlier stand-alone
 `disclosures-mcp` program is gone.
 
-### 3. The SEDAR+ command line
-
-The `sedar` binary, beside `bagholder` in a release archive, is a SEDAR-only utility
-for a shell or Claude Code:
-
-    sedar resolve "Shopify"               SEDAR+ profiles matching an issuer
-    sedar filings "Shopify" 50            an issuer's SEDAR+ filings (JSON)
-    sedar newest 30                       newest SEDAR+ filings, any issuer
-    sedar get <profileNo> <id> out.pdf    download one SEDAR+ document
-
 ## What each filing is about
 
 A filing list tells you the type, date and source, not what a document contains.
 Two enrichments (`enrich.rs`) fill that in, both local. When a filing list is shown
-the rows are enriched on their own, top of the list first, one document at a time at
-SEDAR+'s pace (the issuer's document scope is cached for the run, so the list is read
-in one walk, not one per row), and every result is stored so a later visit is instant:
+the rows are enriched on their own, top of the list first, one document at a time, and
+every result is stored so a later visit is instant:
 
 - **Title** — what the filing is, one short phrase, on every row. The document's own
-  title when it exposes one (a SEDAR+ PDF's metadata: "CHARBONE - Closing 2nd
-  Drawdown"), otherwise one the local model derives from the filing's substance. For a
+  title when it exposes one (a PDF's metadata), otherwise one the local model derives
+  from the filing's substance (QuoteMedia's PDFs of SEDAR+ documents carry no title). For a
   SEC filing whose primary document is a cover form (a 6-K, an 8-K), the substance is
   in its exhibits; `edgar::content` resolves to the real content document so the title
   and summary describe it, not the boilerplate. A structured filing (a Schedule
@@ -113,10 +103,10 @@ open a disclosure, and what Claude can call to get the gist without the full tex
 
 ## Terms of use and pacing
 
-Everything is on demand and paced — SEDAR+ a couple of seconds between actions, SEC
-under its 10-requests-per-second limit — one instrument at a time, cached so nothing
-is asked twice, never a background sweep. SEDAR+'s terms permit reproducing limited
-extracts for research; SEC EDGAR is open public data. If SEDAR+ ever tightens its
-gate to demand a JavaScript challenge on every session, only that source is affected
-and its provider would move to a licensed feed; the pipeline, the endpoint and the
-other sources do not change.
+Everything is on demand and paced — TMX's list as every TMX request, SEC under its
+10-requests-per-second limit — one instrument at a time, cached so nothing is asked
+twice, never a background sweep. SEC EDGAR is open public data. SEDAR+ itself now
+demands a JavaScript challenge of every automated session (2026-12-07), which the app
+does not answer; as foreseen here, only that source moved, to the list TMX publishes
+from QuoteMedia's licensed feed, and the pipeline, the endpoint and the other sources
+did not change.

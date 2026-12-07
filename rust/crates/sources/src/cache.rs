@@ -22,7 +22,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::contract::{Benchmark, DataKind};
 use crate::outcome::OutcomeKind;
 
-pub static MIGRATIONS: [Migration; 11] = [
+pub static MIGRATIONS: [Migration; 12] = [
     Migration { number: 1, name: "the market cache", sql: include_str!("../migrations/001-the-market-cache.sql") },
     Migration { number: 2, name: "reads", sql: include_str!("../migrations/002-reads.sql") },
     Migration { number: 3, name: "benchmark trackers and option chains", sql: include_str!("../migrations/003-benchmark-trackers-and-option-chains.sql") },
@@ -34,6 +34,7 @@ pub static MIGRATIONS: [Migration; 11] = [
     Migration { number: 9, name: "the earlier app gone", sql: include_str!("../migrations/009-the-earlier-app-gone.sql") },
     Migration { number: 10, name: "universe sectors", sql: include_str!("../migrations/010-universe-sectors.sql") },
     Migration { number: 11, name: "fund tax forms", sql: include_str!("../migrations/011-fund-tax-forms.sql") },
+    Migration { number: 12, name: "filers by TMX form", sql: include_str!("../migrations/012-filers-by-tmx-form.sql") },
 ];
 
 pub static SCHEMA: Schema = Schema {
