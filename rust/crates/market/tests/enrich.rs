@@ -78,7 +78,7 @@ fn test_an_unreadable_title_falls_back_to_the_model() {
     set_chat(|prompt, _| if prompt.contains("Title:") { "Report of exempt distribution in Canada".into() } else { "It reports a distribution.".into() });
     enrich::hooks::DOCUMENT_TEXT.with(|h| *h.borrow_mut() = Some(Box::new(|_, _| "A report of exempt distribution.".to_string())));
     let data = pdf_with_title(b"\x8a\xf0,0\x91\x9f\xbfO\xf9\xff\xaf\xe2U\xc0<w\xb0");
-    let out = enrich::enrich_document("sedar", &data, "application/pdf");
+    let out = enrich::enrich_document("sedar", &data, "application/pdf").unwrap();
     assert_eq!(out.subject, "Report of exempt distribution in Canada");
 }
 
@@ -111,51 +111,51 @@ fn test_document_text_routes_by_type() {
 #[test]
 fn test_no_model_means_no_summary() {
     set_chat(|_, _| String::new());
-    assert_eq!(enrich::summarize("Some filing text"), "");
+    assert_eq!(enrich::summarize("Some filing text").unwrap(), "");
 }
 
 #[test]
 fn test_summary_of_empty_text_is_empty() {
     set_chat(|_, _| panic!("must not ask the model"));
-    assert_eq!(enrich::summarize(""), "");
+    assert_eq!(enrich::summarize("").unwrap(), "");
 }
 
 #[test]
 fn test_summary_is_kept_to_one_sentence() {
     set_chat(|_, _| "It announces a private placement. Extra sentence.".into());
-    assert_eq!(enrich::summarize("text"), "It announces a private placement.");
+    assert_eq!(enrich::summarize("text").unwrap(), "It announces a private placement.");
 }
 
 #[test]
 fn test_summary_strips_chat_template_tokens() {
     set_chat(|_, _| "It announces a private placement.<|eot_id|>".into());
-    assert_eq!(enrich::summarize("text"), "It announces a private placement.");
+    assert_eq!(enrich::summarize("text").unwrap(), "It announces a private placement.");
 }
 
 #[test]
 fn test_title_strips_a_chatty_preamble_and_markdown() {
     set_chat(|_, _| "Sure, here is the title: **Closing of $1.5M Drawdown**".into());
-    assert_eq!(enrich::title_from_model("some filing text"), "Closing of $1.5M Drawdown");
+    assert_eq!(enrich::title_from_model("some filing text").unwrap(), "Closing of $1.5M Drawdown");
 }
 
 #[test]
 fn test_title_rejects_a_bare_form_code_or_echo() {
     set_chat(|_, _| "Schedule 13G".into());
-    assert_eq!(enrich::title_from_model("text"), "");
+    assert_eq!(enrich::title_from_model("text").unwrap(), "");
     set_chat(|_, _| "Here is a title for the filing".into());
-    assert_eq!(enrich::title_from_model("text"), "");
+    assert_eq!(enrich::title_from_model("text").unwrap(), "");
 }
 
 #[test]
 fn test_no_model_means_no_title() {
     set_chat(|_, _| String::new());
-    assert_eq!(enrich::title_from_model("text"), "");
+    assert_eq!(enrich::title_from_model("text").unwrap(), "");
 }
 
 #[test]
 fn test_enrich_document_titles_from_the_model_when_there_is_no_pdf_subject() {
     set_chat(|prompt, _| if prompt.contains("Title:") { "Q2 2026 MD&A and interim financial statements".into() } else { "It reports Q2 2026 results.".into() });
-    let info = enrich::enrich_document("SEC", b"<html><body>Management discussion...</body></html>", "text/html");
+    let info = enrich::enrich_document("SEC", b"<html><body>Management discussion...</body></html>", "text/html").unwrap();
     assert_eq!(info.subject, "Q2 2026 MD&A and interim financial statements");
     assert_eq!(info.summary, "It reports Q2 2026 results.");
 }
@@ -164,7 +164,7 @@ fn test_enrich_document_titles_from_the_model_when_there_is_no_pdf_subject() {
 fn test_enrich_document_gives_subject_without_a_model() {
     no_pdf();
     set_chat(|_, _| String::new());
-    let info = enrich::enrich_document("SEDAR+", &pdf_with_title(b"Microsoft Word - Acme Announces Buyback EN"), "application/pdf");
+    let info = enrich::enrich_document("SEDAR+", &pdf_with_title(b"Microsoft Word - Acme Announces Buyback EN"), "application/pdf").unwrap();
     assert_eq!(info.subject, "Acme Announces Buyback");
     assert_eq!(info.summary, "");
 }
@@ -211,13 +211,13 @@ fn test_an_answer_with_no_stop_at_all_survives_whole() {
 fn test_the_summary_keeps_the_whole_sentence_rather_than_the_name_alone() {
     let said = "Quantum eMotion Corp. announces its participation as a sponsor of the AI for Good Global Summit.";
     set_chat(move |_, _| said.to_string());
-    assert_eq!(enrich::summarize("the filing's text"), said);
+    assert_eq!(enrich::summarize("the filing's text").unwrap(), said);
 }
 
 #[test]
 fn test_a_bare_name_is_still_no_summary() {
     set_chat(|_, _| "Quantum eMotion Corp.".into());
-    assert_eq!(enrich::summarize("the filing's text"), "");
+    assert_eq!(enrich::summarize("the filing's text").unwrap(), "");
 }
 
 // --- the form's own name --------------------------------------------------------
@@ -269,4 +269,50 @@ fn test_a_summary_does_not_restate_the_form() {
     assert_eq!(strip_preamble("This filing contains"), "This filing contains");
     // and one that never restated it is untouched
     assert_eq!(strip_preamble("Quarterly results for the third quarter."), "Quarterly results for the third quarter.");
+}
+
+// --- a reading that could not be made
+
+/// A document with no text in it is read for good, decided from its own text,
+/// with no model asked: there is nothing for one to find, now or later.
+#[test]
+fn a_document_with_no_text_is_read_for_good_with_no_model_asked() {
+    set_chat(|_, _| panic!("must not ask the model"));
+    enrich::hooks::DOCUMENT_TEXT.with(|h| *h.borrow_mut() = Some(Box::new(|_, _| "   ".to_string())));
+    let out = enrich::enrich_document("SEC", b"<html><body><img src='release.png'></body></html>", "text/html").unwrap();
+    enrich::hooks::DOCUMENT_TEXT.with(|h| *h.borrow_mut() = None);
+    assert!(out.final_ && out.summary.is_empty());
+}
+
+/// A model that gives no answer (none up, a request that failed or ran out of
+/// time) makes no reading of a document with text: the failure is said, never an
+/// empty title and sentence a reader would take for a document with nothing in it.
+#[test]
+fn a_model_that_gives_no_answer_makes_no_reading() {
+    localmodel::hooks::ENDPOINT.with(|h| *h.borrow_mut() = Some(Box::new(|| "http://127.0.0.1:8121".into())));
+    localmodel::hooks::POST.with(|h| *h.borrow_mut() = Some(Box::new(|_, _| Err("timed out".into()))));
+    let got = enrich::enrich_document("SEC", b"<html><body>Acme announces a private placement of units.</body></html>", "text/html");
+    localmodel::hooks::POST.with(|h| *h.borrow_mut() = None);
+    localmodel::hooks::ENDPOINT.with(|h| *h.borrow_mut() = None);
+    assert!(got.is_err_and(|e| e.contains("timed out")));
+    assert!(enrich::summarize("Acme announces a private placement.").is_err(), "no model up is no answer either");
+}
+
+/// The model reads at most `MAX_TEXT` characters of a document (1,200: a release's
+/// headline, dateline and lede), for the sentence and for the title alike.
+#[test]
+fn the_model_reads_at_most_the_first_twelve_hundred_characters() {
+    assert_eq!(enrich::MAX_TEXT, 1200);
+    let text: String = (0..5000).map(|i| if i < 1200 { '\u{a7}' } else { '\u{a4}' }).collect();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let s = seen.clone();
+    set_chat(move |prompt, _| {
+        s.borrow_mut().push(prompt.to_string());
+        String::new()
+    });
+    enrich::summarize(&text).unwrap();
+    enrich::title_from_model(&text).unwrap();
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|p| p.matches('\u{a7}').count() == 1200 && !p.contains('\u{a4}')), "only the first 1,200 characters");
 }

@@ -698,6 +698,28 @@ pub fn set_filing_reads(conn: &Connection, source: Regulator, doc_id: &str, read
     Ok(())
 }
 
+/// The marker `reopen_sealed_unsummarized` leaves once it has run.
+pub const REOPENED_SEALED: &str = "filings:reopened-sealed-unsummarized";
+
+/// Until a model that gave no answer stopped being taken for a document with no
+/// text (2026-12-07), a reading on a machine whose model answers slower than the
+/// request waited sealed each document it read for good, with no sentence (the
+/// re-read of 2026-11-11 sealed whole lists so). Once, by the marker it leaves,
+/// each row sealed with no sentence and still listed is opened again, its reads
+/// forgotten: the next reading decides it from the document's own text, sealing
+/// again with no model asked one its source names exactly, one a form's own boxes
+/// name, or one with no text in it. Nothing else is read again. The rows opened.
+pub fn reopen_sealed_unsummarized(conn: &Connection) -> Result<usize> {
+    if !crate::stored::meta::get_meta(conn, REOPENED_SEALED, "")?.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let n = tx.execute("UPDATE filings SET enrich_final = 0, enrich_reads = 0 WHERE enrich_final = 1 AND COALESCE(summary, '') = '' AND COALESCE(unlisted_at, '') = ''", [])?;
+    crate::stored::meta::set_meta(&tx, REOPENED_SEALED, "1")?;
+    tx.commit()?;
+    Ok(n)
+}
+
 /// `replace_filings`: one filer's documents, in place of what was stored for it.
 ///
 /// What has been read from the documents is kept: a document the filer still

@@ -134,12 +134,14 @@ fn test_download_refuses_a_host_off_the_allowlist() {
 
 // --- ChatTest
 
+/// No model up is no answer, never an empty one: a document asked about is no
+/// emptier for the model being away.
 #[test]
-fn test_chat_is_empty_when_no_endpoint() {
+fn test_chat_with_no_endpoint_is_no_answer() {
     let _g = guard();
     hooks::ENDPOINT.with(|h| *h.borrow_mut() = Some(Box::new(String::new)));
     hooks::POST.with(|h| *h.borrow_mut() = Some(Box::new(|_, _| panic!("no request without an endpoint"))));
-    assert_eq!(localmodel::chat("hi", 90), "");
+    assert!(localmodel::chat("hi", 90).is_err());
 }
 
 #[test]
@@ -152,16 +154,22 @@ fn test_chat_parses_an_openai_shaped_reply() {
         *s.borrow_mut() = url.to_string();
         Ok(r#"{"choices": [{"message": {"content": "A concise summary."}}]}"#.into())
     })));
-    assert_eq!(localmodel::chat("summarize this", 90), "A concise summary.");
+    assert_eq!(localmodel::chat("summarize this", 90).unwrap(), "A concise summary.");
     assert_eq!(*seen.borrow(), "http://127.0.0.1:8121/v1/chat/completions");
 }
 
+/// A request that fails, runs out of time or answers something unreadable is no
+/// answer, said as such; one that answers nothing is an empty answer.
 #[test]
-fn test_chat_swallows_a_backend_error() {
+fn test_a_failed_request_is_no_answer_and_an_empty_one_is_empty() {
     let _g = guard();
     hooks::ENDPOINT.with(|h| *h.borrow_mut() = Some(Box::new(|| "http://127.0.0.1:8121".into())));
-    hooks::POST.with(|h| *h.borrow_mut() = Some(Box::new(|_, _| Err("connection refused".into()))));
-    assert_eq!(localmodel::chat("x", 90), "");
+    hooks::POST.with(|h| *h.borrow_mut() = Some(Box::new(|_, _| Err("timed out".into()))));
+    assert!(localmodel::chat("x", 90).is_err_and(|e| e.contains("timed out")));
+    hooks::POST.with(|h| *h.borrow_mut() = Some(Box::new(|_, _| Ok("<html>Bad gateway</html>".into()))));
+    assert!(localmodel::chat("x", 90).is_err());
+    hooks::POST.with(|h| *h.borrow_mut() = Some(Box::new(|_, _| Ok(r#"{"choices": [{"message": {"content": null}}]}"#.into()))));
+    assert_eq!(localmodel::chat("x", 90).unwrap(), "");
 }
 
 // --- WaitReadyTest
@@ -216,4 +224,43 @@ fn test_a_model_already_up_is_not_waited_for_at_all() {
 fn test_no_time_to_wait_means_no_wait() {
     let _g = guard();
     assert!(!wait(0.0, vec![false], "starting"));
+}
+
+/// The model answers one prompt at a time: two documents read at once reach it
+/// one after the other, never side by side, so no request waits behind one given
+/// up on. A stand-in server holds each request a fifth of a second and counts how
+/// many it holds at once.
+#[test]
+fn two_reads_at_once_reach_the_model_one_after_the_other() {
+    use std::io::{Read as _, Write as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (held, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (h, m) = (held.clone(), most.clone());
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            let (h, m) = (h.clone(), m.clone());
+            std::thread::spawn(move || {
+                let now = h.fetch_add(1, Ordering::SeqCst) + 1;
+                m.fetch_max(now, Ordering::SeqCst);
+                let mut buf = [0u8; 16384];
+                let _ = c.read(&mut buf);
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let body = r#"{"choices": [{"message": {"content": "A sentence."}}]}"#;
+                h.fetch_sub(1, Ordering::SeqCst);
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            });
+        }
+    });
+    let ask = move || {
+        hooks::ENDPOINT.with(|h| *h.borrow_mut() = Some(Box::new(move || format!("http://127.0.0.1:{port}"))));
+        localmodel::chat("x", 90)
+    };
+    let (a, b) = (std::thread::spawn(ask), std::thread::spawn(ask));
+    assert_eq!(a.join().unwrap().unwrap(), "A sentence.");
+    assert_eq!(b.join().unwrap().unwrap(), "A sentence.");
+    assert_eq!(most.load(Ordering::SeqCst), 1, "never two at once");
 }

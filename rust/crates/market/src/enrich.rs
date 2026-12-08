@@ -17,8 +17,11 @@ use bagholder_sources::html::unescape;
 use bagholder_model::unichars::{is_alpha, is_digit, is_space, is_upper};
 use bagholder_model::textrules::trim_space;
 
-/// Characters of the filing fed to the model.
-pub const MAX_TEXT: usize = 3000;
+/// Characters of the filing fed to the model: a release's headline, dateline and
+/// lede, a report's first page. Read on a two-core machine (2026-12-07), a release
+/// gave the same sentence at 600, 1,200, 2,000 and 3,000 characters, in 92, 132,
+/// 201 and 265 s: the prompt is what the time goes on.
+pub const MAX_TEXT: usize = 1200;
 /// How long a document read waits for a model that is starting.
 pub const SUMMARY_WAIT_SEC: f64 = 40.0;
 
@@ -290,14 +293,15 @@ pub fn summary_from(answer: &str) -> String {
     out.chars().take(240).collect()
 }
 
-/// One-sentence summary of a filing's text, or "".
-pub fn summarize(text: &str) -> String {
+/// One-sentence summary of a filing's text, "" where it has none to give, or why
+/// the model gave no answer.
+pub fn summarize(text: &str) -> Result<String, String> {
     let text = trim_space(text);
     if text.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let clipped: String = text.chars().take(MAX_TEXT).collect();
-    summary_from(&crate::localmodel::chat(&PROMPT.replacen("%s", &clipped, 1), 90))
+    crate::localmodel::chat(&PROMPT.replacen("%s", &clipped, 1), 90).map(|a| summary_from(&a))
 }
 
 re!(re_special_tokens, r"<\|[^>]*\|>");
@@ -363,43 +367,53 @@ pub fn title_from(answer: &str) -> String {
     out.chars().take(90).collect()
 }
 
-/// A short title for a filing from the local
-/// model, or "".
-pub fn title_from_model(text: &str) -> String {
+/// A short title for a filing from the local model, "" where it has none to
+/// give, or why the model gave no answer.
+pub fn title_from_model(text: &str) -> Result<String, String> {
     let text = trim_space(text);
     if text.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let clipped: String = text.chars().take(MAX_TEXT).collect();
-    title_from(&crate::localmodel::chat(&TITLE_PROMPT.replacen("%s", &clipped, 1), 40))
+    crate::localmodel::chat(&TITLE_PROMPT.replacen("%s", &clipped, 1), 40).map(|a| title_from(&a))
 }
 
-/// A title and a one-sentence summary for one
-/// document, both from its readable text. `final` says the document has been
-/// read for good -- a regulator's form, read exactly or not at all -- and no
-/// model will add to it.
-pub fn enrich_document(source: &str, data: &[u8], content_type: &str) -> Enrichment {
+/// A title and a one-sentence summary for one document, both from its readable
+/// text, or why the model gave no answer. `final` says the document has been read
+/// for good -- a regulator's form, read exactly or not at all, or a document with
+/// no text in it -- and no model will add to it.
+pub fn enrich_document(source: &str, data: &[u8], content_type: &str) -> Result<Enrichment, String> {
     enrich_document_of("", source, data, content_type)
 }
 
 /// The same, told which form the document is, so a current report is named by
 /// its own items and the model is asked for the sentence alone.
-pub fn enrich_document_of(code: &str, _source: &str, data: &[u8], content_type: &str) -> Enrichment {
+pub fn enrich_document_of(code: &str, _source: &str, data: &[u8], content_type: &str) -> Result<Enrichment, String> {
     let is_pdf = data.starts_with(b"%PDF-");
     let mut subject = if is_pdf { extract_pdf_subject(data) } else { String::new() };
     if is_junk_title(&subject) {
         subject = String::new();
     }
     let text = document_text(data, content_type);
+    // a document with no text in it -- a release filed as a picture -- has nothing
+    // for a reading to find, now or later: judged from its own text, never from a
+    // model that gave no answer
+    if trim_space(&text).is_empty() {
+        // named by what it is: its own title, the form's name, or the type it is filed as
+        if subject.is_empty() {
+            subject = crate::formnames::any_title(code).unwrap_or_else(|| trim_space(code).chars().take(90).collect());
+        }
+        return Ok(Enrichment { subject, summary: String::new(), final_: true });
+    }
     if let Some(exact) = crate::forms::read(&text) {
-        return Enrichment {
+        return Ok(Enrichment {
             subject: if exact.subject.is_empty() { subject } else { exact.subject },
             summary: exact.summary,
             final_: true,
-        };
+        });
     }
     if crate::forms::is_form(&text) {
-        return Enrichment { subject, summary: String::new(), final_: true };
+        return Ok(Enrichment { subject, summary: String::new(), final_: true });
     }
     if let Some(named) = crate::formnames::items_title(code, &text) {
         subject = named;   // the report's own items, better than any sentence about them
@@ -408,9 +422,9 @@ pub fn enrich_document_of(code: &str, _source: &str, data: &[u8], content_type: 
             subject = named;
         }
     }
-    let summary = summarize(&text);
+    let summary = summarize(&text)?;
     if subject.is_empty() {
-        subject = title_from_model(&text);   // a form the regulator does not name: the model reads one
+        subject = title_from_model(&text)?;   // a form the regulator does not name: the model reads one
     }
-    Enrichment { subject, summary, final_: false }
+    Ok(Enrichment { subject, summary, final_: false })
 }

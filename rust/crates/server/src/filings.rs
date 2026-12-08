@@ -1123,6 +1123,13 @@ pub fn disclosure_read_loop(app: Arc<App>) {
     // for one of the two to change -- a filing stored (`FILINGS_STORED`) or the
     // model coming up (`localmodel::on_change`) -- and consults nothing in between.
     use bagholder_market::enrich::{summary_ensure, summary_ready};
+    // once: the rows a model that gave no answer sealed with no sentence are opened
+    // to be read again (`sf::reopen_sealed_unsummarized`)
+    match conn(&app).and_then(|c| sf::reopen_sealed_unsummarized(&c).map_err(|e| e.to_string())) {
+        Ok(0) => {}
+        Ok(n) => log(&format!("bagholder disclosures: {n} documents sealed with no summary are read again")),
+        Err(e) => feed_failed(&app, DISCLOSURES_READING, format!("The documents sealed with no summary could not be opened again: {e}")),
+    }
     loop {
         let stored = FILINGS_STORED.load(Ordering::SeqCst);
         summary_ensure();
@@ -1644,7 +1651,7 @@ pub trait Readers {
     fn disclosures_available(&self) -> bool { disclosures::available() }
     fn enrichment(&self, row: &FiledDocument) -> Option<disclosures::Enrichment> { disclosures::enrichment(row) }
     fn content(&self, row: &FiledDocument) -> disclosures::Fetched<(Vec<u8>, String)> { disclosures::content(row) }
-    fn enrich_document_of(&self, code: &str, source: &str, data: &[u8], ct: &str) -> disclosures::Enrichment { enrich::enrich_document_of(code, source, data, ct) }
+    fn enrich_document_of(&self, code: &str, source: &str, data: &[u8], ct: &str) -> Result<disclosures::Enrichment, String> { enrich::enrich_document_of(code, source, data, ct) }
 }
 
 struct LiveReaders;
@@ -1744,21 +1751,23 @@ pub fn filings_enrich_in(c: &Connection, source: Regulator, doc_id: &str, r: &dy
     if !model {
         model = r.wait_for_summary(enrich::SUMMARY_WAIT_SEC);
     }
-    let info = r.enrich_document_of(&row.doc.form, row.doc.source.as_str(), &data, &ct);
+    let info = match r.enrich_document_of(&row.doc.form, row.doc.source.as_str(), &data, &ct) {
+        Ok(info) => info,
+        // the model gave no answer (none up, a request that failed or ran out of
+        // time): a read that did not happen, never a document with nothing in it.
+        // The row keeps what it has and waits, the read not counted against it
+        Err(why) => {
+            waits(&subject, &summary)?;
+            return Err(format!("the local model gave no answer: {why}").into());
+        }
+    };
     let new_subject = info.subject.clone();
     let got_summary = info.summary.clone();
     if info.final_ {
+        // read for good: a form read from its own boxes, or a document with no text in
+        // it (a release filed as a picture), named by what it is
         sf::set_filing_enrichment(c, source, doc_id, Some(&new_subject), Some(&got_summary), Some(ENRICH_VERSION), Some(true), &now).map_err(|e| e.to_string())?;
         return Ok(answer(&new_subject, &got_summary, model));
-    }
-    if model && new_subject.is_empty() && got_summary.is_empty() && subject.is_empty() && summary.is_empty() {
-        // a document with no text in it -- a release filed as a picture -- has
-        // nothing for a reading to find, now or later: it is named by what it
-        // is and never read again
-        let named = disclosures::quick_title(&row.doc).unwrap_or_else(|| row.doc.form.clone());
-        let named: String = named.chars().take(90).collect();
-        sf::set_filing_enrichment(c, source, doc_id, Some(&named), Some(""), Some(ENRICH_VERSION), Some(true), &now).map_err(|e| e.to_string())?;
-        return Ok(answer(&named, "", model));
     }
     // reading again fills what is missing and never empties what is there
     if !new_subject.is_empty() {
@@ -2427,7 +2436,7 @@ mod tests {
                     Way::Refused => Err(disclosures::SourceError::Offline),
                 }
             }
-            fn enrich_document_of(&self, code: &str, source: &str, data: &[u8], ct: &str) -> disclosures::Enrichment {
+            fn enrich_document_of(&self, code: &str, source: &str, data: &[u8], ct: &str) -> Result<disclosures::Enrichment, String> {
                 // the live reading, its model asked on loopback
                 let port = self.port;
                 hooks::ENDPOINT.with(|h| *h.borrow_mut() = Some(Box::new(move || format!("http://127.0.0.1:{port}"))));
@@ -2591,6 +2600,8 @@ mod tests {
         model: bool,
         /// The regulator no longer lists the document.
         unlisted: bool,
+        /// The model gives no answer (a request that ran out of time).
+        no_answer: bool,
         status: &'static str,
         wait: bool,
         read: (&'static str, &'static str),
@@ -2612,13 +2623,16 @@ mod tests {
             }
             Ok((b"%PDF-1.4 body".to_vec(), "application/pdf".into()))
         }
-        fn enrich_document_of(&self, _: &str, _: &str, _: &[u8], _: &str) -> disclosures::Enrichment {
-            disclosures::Enrichment { subject: self.read.0.to_string(), summary: self.read.1.to_string(), final_: self.final_ }
+        fn enrich_document_of(&self, _: &str, _: &str, _: &[u8], _: &str) -> Result<disclosures::Enrichment, String> {
+            if self.no_answer {
+                return Err("timed out".into());
+            }
+            Ok(disclosures::Enrichment { subject: self.read.0.to_string(), summary: self.read.1.to_string(), final_: self.final_ })
         }
     }
 
     fn fake(model: bool, read: (&'static str, &'static str), final_: bool) -> Fake {
-        Fake { model, unlisted: false, status: if model { "ready" } else { "off" }, wait: false, read, final_, reads: Cell::new(0), waits: Cell::new(0) }
+        Fake { model, unlisted: false, no_answer: false, status: if model { "ready" } else { "off" }, wait: false, read, final_, reads: Cell::new(0), waits: Cell::new(0) }
     }
 
     /// A document its regulator no longer lists is a fact kept on its row: named by
@@ -2706,6 +2720,82 @@ mod tests {
 
     fn pair(a: &str, b: &str) -> (String, String) {
         (a.to_string(), b.to_string())
+    }
+
+    /// A model that gives no answer (a request that ran out of time) is a read that
+    /// did not happen: said as a failure, the row keeps what it had, unsealed, the
+    /// read not counted, however often it happens; the next read with the model
+    /// answering fills both halves.
+    #[test]
+    fn a_model_that_gives_no_answer_leaves_the_row_waiting_unsealed_and_uncounted() {
+        let c = enrich_store();
+        for _ in 0..3 {
+            let r = Fake { no_answer: true, ..fake(true, ("A title", "A sentence."), false) };
+            assert!(filings_enrich_in(&c, src_of(DOC), DOC, &r).is_err(), "said as a failure");
+            let row = sf::filing(&c, src_of(DOC), DOC).unwrap().unwrap();
+            assert!(!row.enrich_final && row.enrich_reads == 0 && row.summary.is_empty(), "{row:?}");
+        }
+        run(&c, true, ("A title", "A sentence."), false);
+        assert_eq!(halves(&c), pair("A title", "A sentence."));
+    }
+
+    /// Once, the rows a model that gave no answer sealed with no sentence are opened
+    /// to be read again: exactly those sealed with no sentence and still listed,
+    /// their reads forgotten; never a row with its sentence, one still being read, or
+    /// one the regulator no longer lists; and nothing again once it has run.
+    #[test]
+    fn the_rows_sealed_with_no_summary_are_opened_once_and_nothing_else() {
+        let c = store();
+        replace(&c, "1", Regulator::Sec, &(1..=4).map(|i| item(Regulator::Sec, i, "")).collect::<Vec<_>>());
+        let seal = |id: &str, summary: &str, final_: bool| {
+            sf::set_filing_enrichment(&c, Regulator::Sec, id, Some("Form 6-K: Report of a foreign private issuer"), Some(summary), Some(ENRICH_VERSION), Some(final_), &now_iso()).unwrap();
+        };
+        seal("sec:1", "", true);
+        sf::set_filing_reads(&c, Regulator::Sec, "sec:1", 2).unwrap();
+        seal("sec:2", "A sentence.", true);
+        seal("sec:3", "", false);
+        seal("sec:4", "", true);
+        sf::set_filing_unlisted(&c, Regulator::Sec, "sec:4", &now_iso()).unwrap();
+        let before = |id: &str| sf::filing(&c, Regulator::Sec, id).unwrap().unwrap();
+        let (two, three, four) = (before("sec:2"), before("sec:3"), before("sec:4"));
+        assert_eq!(sf::reopen_sealed_unsummarized(&c).unwrap(), 1);
+        let one = before("sec:1");
+        assert!(!one.enrich_final && one.enrich_reads == 0 && wants_reading(&one), "{one:?}");
+        assert_eq!((before("sec:2"), before("sec:3"), before("sec:4")), (two, three, four), "nothing else touched");
+        // once: a row sealed again later stays sealed
+        seal("sec:1", "", true);
+        assert_eq!(sf::reopen_sealed_unsummarized(&c).unwrap(), 0);
+        assert!(before("sec:1").enrich_final);
+    }
+
+    /// The reader takes the newest unread document first across every listing it
+    /// follows, so the current quarter's filings never wait behind 2016's.
+    #[test]
+    fn documents_are_read_newest_first_across_every_listing() {
+        struct Order(std::cell::RefCell<Vec<String>>);
+        impl Readers for Order {
+            fn summary_available(&self) -> bool { true }
+            fn summary_status(&self) -> &'static str { "ready" }
+            fn wait_for_summary(&self, _: f64) -> bool { true }
+            fn disclosures_available(&self) -> bool { true }
+            fn enrichment(&self, _: &FiledDocument) -> Option<disclosures::Enrichment> { None }
+            fn content(&self, row: &FiledDocument) -> disclosures::Fetched<(Vec<u8>, String)> {
+                self.0.borrow_mut().push(row.id.clone());
+                Ok((b"<html><body>A release.</body></html>".to_vec(), "text/html".into()))
+            }
+            fn enrich_document_of(&self, _: &str, _: &str, _: &[u8], _: &str) -> Result<disclosures::Enrichment, String> {
+                Ok(disclosures::Enrichment { subject: "A title".into(), summary: "A sentence.".into(), final_: false })
+            }
+        }
+        let c = store();
+        let dated = |src: Regulator, i: i64, day: &str| FiledDocument { date: day.into(), ..item(src, i, "") };
+        replace(&c, "1", Regulator::Sec, &[dated(Regulator::Sec, 1, "2016-03-01"), dated(Regulator::Sec, 2, "2026-11-27")]);
+        replace(&c, "ZQX", Regulator::Sedar, &[dated(Regulator::Sedar, 3, "2026-12-07"), dated(Regulator::Sedar, 4, "2024-05-01")]);
+        let filers = [filer("1", Regulator::Sec), filer("ZQX", Regulator::Sedar)];
+        let r = Order(Default::default());
+        let mut passed = HashSet::new();
+        while read_one_in(&c, &filers, &mut passed, &r).unwrap().is_some() {}
+        assert_eq!(*r.0.borrow(), ["sedar:3", "sec:2", "sedar:4", "sec:1"]);
     }
 
     #[test]
@@ -2914,7 +3004,7 @@ mod tests {
     #[test]
     fn test_a_model_that_is_starting_is_waited_for_rather_than_the_read_wasted() {
         let c = enrich_store();
-        let r = Fake { model: false, unlisted: false, status: "ready", wait: true, read: ("A title", "A sentence."), final_: false, reads: Cell::new(0), waits: Cell::new(0) };
+        let r = Fake { model: false, unlisted: false, no_answer: false, status: "ready", wait: true, read: ("A title", "A sentence."), final_: false, reads: Cell::new(0), waits: Cell::new(0) };
         let out = v(filings_enrich_in(&c, src_of(DOC), DOC, &r));
         assert_eq!(r.waits.get(), 1);
         assert_eq!(out["summary"], "A sentence.");
@@ -2924,7 +3014,7 @@ mod tests {
     #[test]
     fn test_a_model_that_never_comes_up_leaves_the_row_to_be_read_again() {
         let c = enrich_store();
-        let r = Fake { model: false, unlisted: false, status: "off", wait: false, read: ("A title", ""), final_: false, reads: Cell::new(0), waits: Cell::new(0) };
+        let r = Fake { model: false, unlisted: false, no_answer: false, status: "off", wait: false, read: ("A title", ""), final_: false, reads: Cell::new(0), waits: Cell::new(0) };
         let out = v(filings_enrich_in(&c, src_of(DOC), DOC, &r));
         assert_eq!(out["subject"], "A title");
         let row = sf::filing(&c, src_of(DOC), DOC).unwrap().unwrap();
